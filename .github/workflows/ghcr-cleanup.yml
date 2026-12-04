@@ -1,0 +1,34 @@
+name: GHCR cleanup
+
+# Deletes GHCR package versions older than 30 days. The 3 most recent tagged
+# versions among those are kept. Multi-arch child manifests are protected by the
+# action. Dry run is enabled; set `dry-run` to false only after reviewing a run.
+
+on:
+  schedule:
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ghcr-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    name: Clean up GHCR package versions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    steps:
+      - uses: snok/container-retention-policy@d3bdcf5ce9b05f685154e4a16c39233b245e3d53 # v3.1.0
+        with:
+          account: user
+          token: ${{ secrets.GITHUB_TOKEN }}
+          image-names: queue-pilot queue-pilot-migrate
+          cut-off: 30d
+          timestamp-to-use: created_at
+          keep-n-most-recent: 3
+          dry-run: true
