@@ -1,0 +1,42 @@
+name: Prune images
+
+# Deletes old GHCR package versions. Each image keeps its 10 most recent tagged
+# versions; untagged versions are deleted unless a kept multi-arch index or
+# attestation still references them. The most recent tagged versions are the
+# ones the Release workflow publishes, so the digest in
+# deploy/app/overlays/prod/kustomization.yaml stays available as long as it is
+# among the 10 newest builds. Bump that digest before 10 newer releases land.
+
+on:
+  schedule:
+    - cron: "17 18 * * 0"
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: List the versions that would be deleted without deleting them.
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: prune-images
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    name: Prune GHCR package versions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    steps:
+      - uses: snok/container-retention-policy@d3bdcf5ce9b05f685154e4a16c39233b245e3d53 # v3.1.0
+        with:
+          account: user
+          token: ${{ secrets.GITHUB_TOKEN }}
+          image-names: queue-pilot queue-pilot-migrate
+          keep-n-most-recent: 10
+          cut-off: 1d
+          timestamp-to-use: created_at
+          dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
