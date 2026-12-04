@@ -1,10 +1,11 @@
 name: GHCR cleanup
 
-# Deletes GHCR package versions older than 30 days. Only release tags (vX.Y.Z,
-# -rc, -beta) count as tagged: the 3 most recent release versions among those
-# are kept. Untagged versions and versions tagged only with a commit SHA or build
-# timestamp are treated as untagged. Multi-arch child manifests are protected by
-# the action. Dry run is enabled; set `dry-run` to false only after reviewing a run.
+# Deletes GHCR package versions that are older than 30 days, except:
+#   - versions tagged vX.Y.Z (-rc, -beta), which are always kept, and
+#   - the 3 most recent of the remaining versions.
+# Untagged versions and versions tagged only with a commit SHA or build timestamp
+# are deleted. Multi-arch child manifests of kept versions are protected by the
+# action. Dry run is enabled; set `dry-run` to false only after reviewing a run.
 
 on:
   schedule:
@@ -25,8 +26,7 @@ jobs:
     permissions:
       packages: write
     steps:
-      # Versions without a release tag (vX.Y.Z, -rc, -beta). The `!v*` filter also
-      # selects untagged versions.
+      # `!v*` also selects untagged versions. Versions with a `v*` tag are not selected.
       - name: Delete untagged and non-release versions
         uses: snok/container-retention-policy@d3bdcf5ce9b05f685154e4a16c39233b245e3d53 # v3.1.0
         with:
@@ -34,17 +34,6 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           image-names: queue-pilot queue-pilot-migrate
           image-tags: "!v*"
-          cut-off: 30d
-          timestamp-to-use: created_at
-          dry-run: true
-      # Release versions: keep the 3 most recent among those older than 30 days.
-      - name: Delete old release versions
-        uses: snok/container-retention-policy@d3bdcf5ce9b05f685154e4a16c39233b245e3d53 # v3.1.0
-        with:
-          account: user
-          token: ${{ secrets.GITHUB_TOKEN }}
-          image-names: queue-pilot queue-pilot-migrate
-          image-tags: "v*"
           cut-off: 30d
           timestamp-to-use: created_at
           keep-n-most-recent: 3
