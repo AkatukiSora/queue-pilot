@@ -1,7 +1,4 @@
-import type {
-  ReservationChangeNotifier,
-  TenantEventScope,
-} from './ports.ts';
+import type { ReservationChangeNotifier, TenantEventScope } from './ports.ts';
 
 export type ReservationChangeAuthorization =
   | { kind: 'authorized'; readRevision: () => Promise<string> }

@@ -3,12 +3,12 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import openapiTS, { astToString } from 'openapi-typescript';
 import { createApp } from '../apps/api/src/app.ts';
-import { createReservationChangeNotifier } from '../apps/api/src/infrastructure/reservation-change-notifier.ts';
 import type { UnitOfWork } from '../apps/api/src/application/ports.ts';
 import {
   type PublicToken,
   parseSlotSchedule,
 } from '../apps/api/src/domain/ticket.ts';
+import { createReservationChangeNotifier } from '../apps/api/src/infrastructure/reservation-change-notifier.ts';
 
 const unitOfWork: UnitOfWork = {
   async run() {
