@@ -27,8 +27,13 @@ it('coalesces each event tick and removes its timer and entry after release', as
     return '7';
   };
   const first = notifier.subscribe(scope('event-a'), 'session-a', readRevision);
-  const second = notifier.subscribe(scope('event-a'), 'session-b', readRevision);
-  if (first === null || second === null) throw new Error('Capacity unavailable.');
+  const second = notifier.subscribe(
+    scope('event-a'),
+    'session-b',
+    readRevision,
+  );
+  if (first === null || second === null)
+    throw new Error('Capacity unavailable.');
 
   const firstWake = first.wait(5_000, new AbortController().signal);
   const secondWake = second.wait(5_000, new AbortController().signal);
@@ -37,11 +42,19 @@ it('coalesces each event tick and removes its timer and entry after release', as
   await expect(firstWake).resolves.toEqual({ kind: 'tick', revision: '7' });
   await expect(secondWake).resolves.toEqual({ kind: 'tick', revision: '7' });
   expect(reads).toBe(1);
-  expect(notifier.stats()).toEqual({ activeWaiters: 2, eventScopes: 1, timers: 1 });
+  expect(notifier.stats()).toEqual({
+    activeWaiters: 2,
+    eventScopes: 1,
+    timers: 1,
+  });
 
   first.release();
   second.release();
-  expect(notifier.stats()).toEqual({ activeWaiters: 0, eventScopes: 0, timers: 0 });
+  expect(notifier.stats()).toEqual({
+    activeWaiters: 0,
+    eventScopes: 0,
+    timers: 0,
+  });
   expect(vi.getTimerCount()).toBe(0);
   notifier.close();
 });
@@ -83,14 +96,18 @@ it('suppresses unchanged notifications while every tick wakes subscribers', asyn
 
   subscription.release();
   notifier.close();
-  expect(notifier.stats()).toEqual({ activeWaiters: 0, eventScopes: 0, timers: 0 });
+  expect(notifier.stats()).toEqual({
+    activeWaiters: 0,
+    eventScopes: 0,
+    timers: 0,
+  });
   expect(vi.getTimerCount()).toBe(0);
 });
 
 it('enforces process, event, and session capacity and releases every slot', () => {
   const notifier = createReservationChangeNotifier();
   const sessions = Array.from({ length: 16 }, (_, index) => `session-${index}`);
-  const admitted = sessions.map((sessionId, index) =>
+  const admitted = sessions.map((sessionId) =>
     subscribe(notifier, 'event-0', sessionId),
   );
   expect(admitted.every((item) => item !== null)).toBe(true);
@@ -98,7 +115,11 @@ it('enforces process, event, and session capacity and releases every slot', () =
   expect(subscribe(notifier, 'event-0', 'session-0')).toBeNull();
 
   for (const item of admitted) item?.release();
-  expect(notifier.stats()).toEqual({ activeWaiters: 0, eventScopes: 0, timers: 0 });
+  expect(notifier.stats()).toEqual({
+    activeWaiters: 0,
+    eventScopes: 0,
+    timers: 0,
+  });
 
   const perSession = Array.from({ length: 5 }, (_, index) =>
     subscribe(notifier, `other-event-${index}`, 'same-session'),
@@ -106,7 +127,11 @@ it('enforces process, event, and session capacity and releases every slot', () =
   expect(perSession.slice(0, 4).every((item) => item !== null)).toBe(true);
   expect(perSession[4]).toBeNull();
   for (const item of perSession) item?.release();
-  expect(notifier.stats()).toEqual({ activeWaiters: 0, eventScopes: 0, timers: 0 });
+  expect(notifier.stats()).toEqual({
+    activeWaiters: 0,
+    eventScopes: 0,
+    timers: 0,
+  });
   notifier.close();
 });
 
@@ -114,7 +139,11 @@ it('wakes subscribers on changed commit hints, abort, and shutdown without retai
   vi.useFakeTimers();
   const notifier = createReservationChangeNotifier();
   let revision = '7';
-  const one = notifier.subscribe(scope('event-one'), 'session-one', async () => revision);
+  const one = notifier.subscribe(
+    scope('event-one'),
+    'session-one',
+    async () => revision,
+  );
   if (one === null) throw new Error('Capacity unavailable.');
   const initial = one.wait(5_000, new AbortController().signal);
   await vi.advanceTimersByTimeAsync(1_000);
@@ -137,5 +166,9 @@ it('wakes subscribers on changed commit hints, abort, and shutdown without retai
   notifier.close();
   await expect(stopped).resolves.toEqual({ kind: 'shutdown' });
   one.release();
-  expect(notifier.stats()).toEqual({ activeWaiters: 0, eventScopes: 0, timers: 0 });
+  expect(notifier.stats()).toEqual({
+    activeWaiters: 0,
+    eventScopes: 0,
+    timers: 0,
+  });
 });

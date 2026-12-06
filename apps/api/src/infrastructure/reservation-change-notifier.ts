@@ -58,7 +58,8 @@ export function createReservationChangeNotifier(): ReservationChangeNotifier & {
           const changed =
             entry.lastRevision !== undefined && entry.lastRevision !== revision;
           entry.lastRevision = revision;
-          if (!onlyIfChanged || changed) wake(entry, { kind: 'tick', revision });
+          if (!onlyIfChanged || changed)
+            wake(entry, { kind: 'tick', revision });
         },
         () => {
           if (events.get(key) === entry) wake(entry, { kind: 'unavailable' });
@@ -173,7 +174,7 @@ export function createReservationChangeNotifier(): ReservationChangeNotifier & {
       return {
         activeWaiters,
         eventScopes: events.size,
-        timers: [...events.values()].filter((entry) => !closed).length,
+        timers: closed ? 0 : events.size,
       };
     },
   };

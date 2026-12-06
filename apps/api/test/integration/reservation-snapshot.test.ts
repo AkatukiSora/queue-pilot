@@ -9,9 +9,9 @@ import type { PublicToken } from '../../src/domain/ticket.ts';
 import { createDrizzleAgentCredentialAdministration } from '../../src/infrastructure/auth/agent-credential-repository.ts';
 import { createDrizzleAuthorizationRepository } from '../../src/infrastructure/auth/authorization-repository.ts';
 import { createDrizzleReservationRevisionReader } from '../../src/infrastructure/persistence/drizzle/reservation-revision-reader.ts';
-import { createReservationChangeNotifier } from '../../src/infrastructure/reservation-change-notifier.ts';
 import { createUnitOfWork } from '../../src/infrastructure/persistence/drizzle/tx.ts';
 import { createRequestContextStorage } from '../../src/infrastructure/request-context.ts';
+import { createReservationChangeNotifier } from '../../src/infrastructure/reservation-change-notifier.ts';
 import { createHttpApp } from '../../src/presentation/http/routes.ts';
 import {
   baseURL,

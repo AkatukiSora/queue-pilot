@@ -20,11 +20,11 @@ import { createDrizzleDatabase } from './infrastructure/persistence/drizzle/clie
 import { assertConfigurationAuthority } from './infrastructure/persistence/drizzle/configuration-authority.ts';
 import { createDrizzleConfigurationManagementStore } from './infrastructure/persistence/drizzle/configuration-management-store.ts';
 import { createDrizzleReservationRevisionReader } from './infrastructure/persistence/drizzle/reservation-revision-reader.ts';
-import { createReservationChangeNotifier } from './infrastructure/reservation-change-notifier.ts';
 import { assertSharedRuntimeRole } from './infrastructure/persistence/drizzle/runtime-role-check.ts';
 import { createDrizzleTenantRegistrationStore } from './infrastructure/persistence/drizzle/tenant-registration-store.ts';
 import { createUnitOfWork } from './infrastructure/persistence/drizzle/tx.ts';
 import { createRequestContextStorage } from './infrastructure/request-context.ts';
+import { createReservationChangeNotifier } from './infrastructure/reservation-change-notifier.ts';
 import { createManagementAuthPlugin } from './presentation/http/management-auth-plugin.ts';
 import {
   createTenantManagementEndpoints,

@@ -274,10 +274,14 @@ describe('generated shared/legacy OpenAPI contract', () => {
     });
     expect(snapshotBusyResponse?.headers?.['Retry-After']?.required).toBe(true);
     expect(reservationChanges?.security).toEqual([{ SessionCookie: [] }]);
-    expect(reservationChanges?.parameters?.find(({ name }) => name === 'sinceRevision'))
-      .toMatchObject({ in: 'query', required: true });
-    expect(reservationChanges?.parameters?.find(({ name }) => name === 'waitMs'))
-      .toMatchObject({ in: 'query', required: false });
+    expect(
+      reservationChanges?.parameters?.find(
+        ({ name }) => name === 'sinceRevision',
+      ),
+    ).toMatchObject({ in: 'query', required: true });
+    expect(
+      reservationChanges?.parameters?.find(({ name }) => name === 'waitMs'),
+    ).toMatchObject({ in: 'query', required: false });
     expect(Object.keys(reservationChanges?.responses ?? {}).sort()).toEqual([
       '200',
       '204',
@@ -289,8 +293,12 @@ describe('generated shared/legacy OpenAPI contract', () => {
       '500',
       '503',
     ]);
-    expect(reservationChanges?.responses?.['429']?.headers?.['Retry-After'])
-      .toMatchObject({ required: true, schema: { type: 'integer', minimum: 3 } });
+    expect(
+      reservationChanges?.responses?.['429']?.headers?.['Retry-After'],
+    ).toMatchObject({
+      required: true,
+      schema: { type: 'integer', minimum: 3 },
+    });
     expect(reservationsSchema?.required).toContain('timeZone');
     expect(
       publicTicketSchema?.anyOf?.every(

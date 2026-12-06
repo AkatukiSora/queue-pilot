@@ -25,6 +25,10 @@ import type {
   TokenGenerator,
 } from '../../application/ports.ts';
 import { equipmentValues, parseSlotStart } from '../../application/ports.ts';
+import {
+  type ReservationChangeAuthorization,
+  waitForReservationChanges,
+} from '../../application/reservation-changes.ts';
 import type {
   AgentCredentialAdministration,
   AuthenticatedRequestContext,
@@ -36,10 +40,6 @@ import {
   DEFAULT_EVENT_ID,
   DEFAULT_TENANT_ID,
 } from '../../application/security-ports.ts';
-import {
-  type ReservationChangeAuthorization,
-  waitForReservationChanges,
-} from '../../application/reservation-changes.ts';
 import {
   cancelTicket,
   claimPrintJob,
@@ -388,10 +388,7 @@ const ReservationChangesQuerySchema = z
       .string()
       .max(19)
       .regex(/^(0|[1-9][0-9]*)$/)
-      .refine(
-        (value) =>
-          value.length < 19 || value <= MAX_RESERVATION_REVISION,
-      )
+      .refine((value) => value.length < 19 || value <= MAX_RESERVATION_REVISION)
       .openapi({
         param: { name: 'sinceRevision', in: 'query', required: true },
       }),
@@ -405,9 +402,7 @@ const ReservationChangesQuerySchema = z
         description: 'Maximum wait in milliseconds; defaults to 25000.',
       }),
   })
-  .refine(
-    ({ waitMs }) => waitMs === undefined || Number(waitMs) <= 25_000,
-  )
+  .refine(({ waitMs }) => waitMs === undefined || Number(waitMs) <= 25_000)
   .transform(({ sinceRevision, waitMs }) => ({
     sinceRevision,
     waitMs: waitMs === undefined ? 25_000 : Number(waitMs),
