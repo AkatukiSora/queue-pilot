@@ -19,6 +19,7 @@ import { createTenantRegistrationRateLimiter } from './infrastructure/auth/tenan
 import { createDrizzleDatabase } from './infrastructure/persistence/drizzle/client.ts';
 import { assertConfigurationAuthority } from './infrastructure/persistence/drizzle/configuration-authority.ts';
 import { createDrizzleConfigurationManagementStore } from './infrastructure/persistence/drizzle/configuration-management-store.ts';
+import { createDrizzleReservationRevisionReader } from './infrastructure/persistence/drizzle/reservation-revision-reader.ts';
 import { assertSharedRuntimeRole } from './infrastructure/persistence/drizzle/runtime-role-check.ts';
 import { createDrizzleTenantRegistrationStore } from './infrastructure/persistence/drizzle/tenant-registration-store.ts';
 import { createUnitOfWork } from './infrastructure/persistence/drizzle/tx.ts';
@@ -119,6 +120,10 @@ const app = createApp({
   config,
   requestContext,
   unitOfWork: createUnitOfWork(database.db, requestContext),
+  reservationRevisionReader: createDrizzleReservationRevisionReader(
+    database.db,
+    requestContext,
+  ),
   clock: { now: () => new Date() },
   ...(authentication === undefined ? {} : { authentication }),
   ...(authorization === undefined ? {} : { authorization }),

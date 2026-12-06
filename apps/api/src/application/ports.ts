@@ -15,6 +15,10 @@ import type { TenantEventScope } from './security-ports.ts';
 export type { Slot, SlotReservation } from '../domain/ticket.ts';
 export { equipmentValues, parseSlotStart } from '../domain/ticket.ts';
 
+export interface ReservationRevisionReader {
+  read(scope: TenantEventScope): Promise<string>;
+}
+
 export type TicketBase = {
   id: string;
   counterKey: string;

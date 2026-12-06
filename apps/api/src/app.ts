@@ -1,5 +1,6 @@
 import type {
   Clock,
+  ReservationRevisionReader,
   ScopedUnitOfWork,
   TokenGenerator,
 } from './application/ports.ts';
@@ -22,6 +23,7 @@ export type AppDependencies = {
   requestContext?: RequestContextStorage;
   authentication?: AuthenticationAdapter;
   authorization?: AuthorizationRepository;
+  reservationRevisionReader?: ReservationRevisionReader;
   agentCredentials?: AgentCredentialAdministration;
   staticRoot?: string;
 };
@@ -52,9 +54,15 @@ export function createApp(dependencies: AppDependencies) {
       legacyEventSettings: dependencies.config.legacyEventSettings,
     });
   }
+  if (dependencies.reservationRevisionReader === undefined) {
+    throw new Error(
+      'Shared authentication requires a reservation revision reader.',
+    );
+  }
   return createHttpApp({
     ...common,
     authMode: 'oidc/shared',
     publicBaseURL: dependencies.config.sharedAuth.baseURL,
+    reservationRevisionReader: dependencies.reservationRevisionReader,
   });
 }

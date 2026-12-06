@@ -15,6 +15,7 @@ import {
 import type {
   Clock,
   PrintJob,
+  ReservationRevisionReader,
   ScopedUnitOfWork,
   Slot,
   SlotReservation,
@@ -41,6 +42,7 @@ import {
   getTicketDetail,
   issueTicket,
   type PublicTicketView,
+  type ReservationsView,
   releaseTicket,
   reportPrintResult,
   reprintTicket,
@@ -184,7 +186,17 @@ function createEquipmentDependentSchemas(
     reprintRequired: z.boolean(),
   });
   const ReservationsResponseSchema = z.object({
-    ...(includeTimeZone ? { timeZone: z.string().min(1) } : {}),
+    ...(includeTimeZone
+      ? {
+          timeZone: z.string().min(1),
+          revision: z
+            .string()
+            .max(19)
+            .regex(/^(0|[1-9][0-9]*)$/),
+          serverTime: z.iso.datetime(),
+          refreshAt: z.iso.datetime().nullable(),
+        }
+      : {}),
     slots: z.array(
       z.object({
         startsAt: z.iso.datetime(),
@@ -384,6 +396,17 @@ const failure503 = {
   description: 'Service is not ready',
   content: { 'application/json': { schema: ErrorSchema } },
 };
+const snapshotBusy503 = {
+  description: 'Reservation snapshot changed during the request',
+  headers: {
+    'Retry-After': {
+      description: 'Seconds to wait before retrying the reservation snapshot.',
+      required: true,
+      schema: { type: 'integer', minimum: 1 } as const,
+    },
+  },
+  content: { 'application/json': { schema: ErrorSchema } },
+};
 const failure500 = {
   description: 'Unexpected server error',
   content: { 'application/json': { schema: ErrorSchema } },
@@ -417,12 +440,14 @@ export type HttpDependencies = HttpDependenciesBase &
         agentToken: string;
         legacyEventSettings: LegacyEventSettings;
         publicBaseURL?: never;
+        reservationRevisionReader?: never;
       }
     | {
         authMode: 'oidc/shared';
         adminToken?: never;
         agentToken?: never;
         publicBaseURL: string;
+        reservationRevisionReader: ReservationRevisionReader;
         legacyEventSettings?: never;
       }
   );
@@ -702,6 +727,38 @@ export function createHttpApp(dependencies: HttpDependencies) {
     slotSchedule: readonly Slot[] = requestDependencies(dependencies)
       ?.slotSchedule ?? [],
   ) => ticketResponse(ticket, slotSchedule);
+  const reservationsResponse = (
+    view: ReservationsView,
+    scoped: RequestDependencies,
+  ) => ({
+    ...(dependencies.authMode === 'oidc/shared'
+      ? { timeZone: scoped.timeZone }
+      : {}),
+    slots: view.slots.map((slot) => ({
+      startsAt: slot.slotStartsAt,
+      equipment: slot.equipment,
+      experienceEndsAt: slot.experienceEndsAt.toISOString(),
+      endsAt: slot.endsAt.toISOString(),
+      bookable: slot.bookable,
+      ticket:
+        slot.ticket === null
+          ? null
+          : ticketResponseForRequest(slot.ticket, scoped.slotSchedule),
+    })),
+    legacyTickets: view.legacyTickets.map((ticket) =>
+      ticketResponseForRequest(ticket, scoped.slotSchedule),
+    ),
+    unconfiguredTickets: view.unconfiguredTickets.map((ticket) =>
+      ticketResponseForRequest(ticket, scoped.slotSchedule),
+    ),
+    releasedTickets: view.releasedTickets.map((ticket) =>
+      ticketResponseForRequest(ticket, scoped.slotSchedule),
+    ),
+    printNeedsAttention: view.printNeedsAttention.map(({ ticket, job }) => ({
+      ticket: ticketResponseForRequest(ticket, scoped.slotSchedule),
+      job: printJobResponse(job),
+    })),
+  });
 
   app.use(
     '/api/*',
@@ -875,7 +932,10 @@ export function createHttpApp(dependencies: HttpDependencies) {
           404,
         );
       }
-      return dependencies.requestContext.run(scope, next);
+      return dependencies.requestContext.run(
+        { ...scope, sessionId: principal.sessionId },
+        next,
+      );
     });
     app.use('/api/v3/t/:tenantSlug/e/:eventSlug/*', async (context, next) => {
       if (['GET', 'HEAD', 'OPTIONS'].includes(context.req.method))
@@ -1575,10 +1635,183 @@ export function createHttpApp(dependencies: HttpDependencies) {
         ),
         401: failure401,
         404: failure404,
+        ...(dependencies.authMode === 'oidc/shared'
+          ? { 503: snapshotBusy503 }
+          : {}),
         500: failure500,
       },
     }),
     async (context) => {
+      if (dependencies.authMode === 'oidc/shared') {
+        const initialContext = dependencies.requestContext.current();
+        if (
+          initialContext?.kind !== 'member' ||
+          initialContext.userId === undefined ||
+          initialContext.sessionId === undefined ||
+          initialContext.event === undefined
+        ) {
+          return context.json(
+            {
+              error: {
+                code: 'unauthorized',
+                message: 'Authentication is required.',
+              },
+            },
+            401,
+          );
+        }
+        const authentication = dependencies.authentication;
+        const authorization = dependencies.authorization;
+        if (authentication === undefined || authorization === undefined) {
+          return context.json(
+            {
+              error: {
+                code: 'internal_error',
+                message: 'The request could not be completed.',
+              },
+            },
+            500,
+          );
+        }
+        const initialScope = {
+          tenantId: initialContext.tenantId,
+          eventId: initialContext.eventId,
+        };
+        const tenantSlug = context.req.param('tenantSlug') ?? '';
+        const eventSlug = context.req.param('eventSlug') ?? '';
+        const resolveFreshScope = async () => {
+          const principal = await authentication.resolveSession(
+            context.req.raw.headers,
+          );
+          if (
+            principal === null ||
+            principal.userId !== initialContext.userId ||
+            principal.sessionId !== initialContext.sessionId
+          ) {
+            return { error: 'unauthorized' as const };
+          }
+          const scope = await authorization.resolveMemberScope(
+            principal,
+            tenantSlug,
+            eventSlug,
+          );
+          if (
+            scope === null ||
+            scope.event === undefined ||
+            scope.userId !== initialContext.userId ||
+            scope.tenantId !== initialScope.tenantId ||
+            scope.eventId !== initialScope.eventId
+          ) {
+            return { error: 'not_found' as const };
+          }
+          return {
+            scope: { ...scope, sessionId: principal.sessionId },
+          };
+        };
+
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const revisionBefore =
+            await dependencies.reservationRevisionReader.read(initialScope);
+          const fresh = await resolveFreshScope();
+          if ('error' in fresh) {
+            const unauthorized = fresh.error === 'unauthorized';
+            return context.json(
+              {
+                error: {
+                  code: unauthorized ? 'unauthorized' : 'not_found',
+                  message: unauthorized
+                    ? 'Authentication is required.'
+                    : 'The requested resource was not found.',
+                },
+              },
+              unauthorized ? 401 : 404,
+            );
+          }
+          const scoped = requestDependencies(dependencies, fresh.scope.event);
+          if (scoped === undefined) {
+            return context.json(
+              {
+                error: {
+                  code: 'not_found',
+                  message: 'The requested resource was not found.',
+                },
+              },
+              404,
+            );
+          }
+          const snapshot = await dependencies.requestContext.run(
+            fresh.scope,
+            async () => {
+              const result = await getReservations(scoped.slotSchedule, {
+                unitOfWork: dependencies.unitOfWork,
+                clock: dependencies.clock,
+              });
+              if (!result.ok) return null;
+              const evaluatedAt = result.value.evaluatedAt;
+              const refreshAt = result.value.slots.reduce<Date | null>(
+                (earliest, slot) => {
+                  if (!slot.bookable || slot.endsAt <= evaluatedAt) {
+                    return earliest;
+                  }
+                  return earliest === null || slot.endsAt < earliest
+                    ? slot.endsAt
+                    : earliest;
+                },
+                null,
+              );
+              return {
+                ...reservationsResponse(result.value, scoped),
+                serverTime: evaluatedAt.toISOString(),
+                refreshAt: refreshAt?.toISOString() ?? null,
+              };
+            },
+          );
+          if (snapshot === null) {
+            return context.json(
+              {
+                error: {
+                  code: 'internal_error',
+                  message: 'The request could not be completed.',
+                },
+              },
+              500,
+            );
+          }
+          const final = await resolveFreshScope();
+          if ('error' in final) {
+            const unauthorized = final.error === 'unauthorized';
+            return context.json(
+              {
+                error: {
+                  code: unauthorized ? 'unauthorized' : 'not_found',
+                  message: unauthorized
+                    ? 'Authentication is required.'
+                    : 'The requested resource was not found.',
+                },
+              },
+              unauthorized ? 401 : 404,
+            );
+          }
+          const revisionAfter = await dependencies.requestContext.run(
+            final.scope,
+            () => dependencies.reservationRevisionReader.read(initialScope),
+          );
+          if (revisionBefore === revisionAfter) {
+            return context.json({ ...snapshot, revision: revisionAfter }, 200);
+          }
+        }
+        return context.json(
+          {
+            error: {
+              code: 'snapshot_busy',
+              message: 'The reservation snapshot changed during the request.',
+            },
+          },
+          503,
+          { 'Retry-After': '1' },
+        );
+      }
+
       const scoped = requestDependencies(dependencies);
       if (scoped === undefined) {
         return context.json(
@@ -1598,40 +1831,7 @@ export function createHttpApp(dependencies: HttpDependencies) {
           500,
         );
       }
-      return context.json(
-        {
-          ...(dependencies.authMode === 'oidc/shared'
-            ? { timeZone: scoped.timeZone }
-            : {}),
-          slots: result.value.slots.map((slot) => ({
-            startsAt: slot.slotStartsAt,
-            equipment: slot.equipment,
-            experienceEndsAt: slot.experienceEndsAt.toISOString(),
-            endsAt: slot.endsAt.toISOString(),
-            bookable: slot.bookable,
-            ticket:
-              slot.ticket === null
-                ? null
-                : ticketResponseForRequest(slot.ticket, scoped.slotSchedule),
-          })),
-          legacyTickets: result.value.legacyTickets.map((ticket) =>
-            ticketResponseForRequest(ticket, scoped.slotSchedule),
-          ),
-          unconfiguredTickets: result.value.unconfiguredTickets.map((ticket) =>
-            ticketResponseForRequest(ticket, scoped.slotSchedule),
-          ),
-          releasedTickets: result.value.releasedTickets.map((ticket) =>
-            ticketResponseForRequest(ticket, scoped.slotSchedule),
-          ),
-          printNeedsAttention: result.value.printNeedsAttention.map(
-            ({ ticket, job }) => ({
-              ticket: ticketResponseForRequest(ticket, scoped.slotSchedule),
-              job: printJobResponse(job),
-            }),
-          ),
-        },
-        200,
-      );
+      return context.json(reservationsResponse(result.value, scoped), 200);
     },
   );
 
