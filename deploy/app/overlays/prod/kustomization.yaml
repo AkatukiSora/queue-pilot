@@ -45,10 +45,10 @@ patches:
           name: TENANT_SIGNUP_GITHUB_IDS
           value: '["80885196"]'
 images:
-  # Both image digests are from Release run 45998393511 for source 85aeb84dd921a2911c90fbe9edbb0c8ffc8439ec.
+  # Both image digests are from Release run 47638959526 for source 403f3cfa5b2bd0d94f1db6d9282df039b98c7c49.
   - name: ghcr.io/akatukisora/queue-pilot
     newName: ghcr.io/akatukisora/queue-pilot
-    digest: sha256:f70d887efc9493a0539f8a1ebf47f6a14da9d9613a24558f64b2c09e3edec944
+    digest: sha256:fef89ec823d2021cc75daa6f58a3539a352014317ef281c115bdd086e11f6bac
   - name: ghcr.io/akatukisora/queue-pilot-migrate
     newName: ghcr.io/akatukisora/queue-pilot-migrate
-    digest: sha256:4cc36f43fd035b673f6e1cc1f7a21674b757db0d8b7a45f1fe01aea2637fd7cc
+    digest: sha256:ed92dcf29cb42eb05b1ad515d2182364d3db460905059c80bfabbd150bd97353
