@@ -697,11 +697,11 @@ export function createHttpApp(dependencies: HttpDependencies) {
     }
     return createOpenApiRoute(route);
   };
-  const ticketResponseForRequest = (ticket: Ticket) =>
-    ticketResponse(
-      ticket,
-      requestDependencies(dependencies)?.slotSchedule ?? [],
-    );
+  const ticketResponseForRequest = (
+    ticket: Ticket,
+    slotSchedule: readonly Slot[] = requestDependencies(dependencies)
+      ?.slotSchedule ?? [],
+  ) => ticketResponse(ticket, slotSchedule);
 
   app.use(
     '/api/*',
@@ -1612,20 +1612,20 @@ export function createHttpApp(dependencies: HttpDependencies) {
             ticket:
               slot.ticket === null
                 ? null
-                : ticketResponseForRequest(slot.ticket),
+                : ticketResponseForRequest(slot.ticket, scoped.slotSchedule),
           })),
-          legacyTickets: result.value.legacyTickets.map(
-            ticketResponseForRequest,
+          legacyTickets: result.value.legacyTickets.map((ticket) =>
+            ticketResponseForRequest(ticket, scoped.slotSchedule),
           ),
-          unconfiguredTickets: result.value.unconfiguredTickets.map(
-            ticketResponseForRequest,
+          unconfiguredTickets: result.value.unconfiguredTickets.map((ticket) =>
+            ticketResponseForRequest(ticket, scoped.slotSchedule),
           ),
-          releasedTickets: result.value.releasedTickets.map(
-            ticketResponseForRequest,
+          releasedTickets: result.value.releasedTickets.map((ticket) =>
+            ticketResponseForRequest(ticket, scoped.slotSchedule),
           ),
           printNeedsAttention: result.value.printNeedsAttention.map(
             ({ ticket, job }) => ({
-              ticket: ticketResponseForRequest(ticket),
+              ticket: ticketResponseForRequest(ticket, scoped.slotSchedule),
               job: printJobResponse(job),
             }),
           ),

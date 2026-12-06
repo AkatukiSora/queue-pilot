@@ -7,6 +7,7 @@ import type {
 } from '../../application/security-ports.ts';
 import {
   type EventId,
+  type ManifestEvent,
   type PrinterId,
   parseManifestEvent,
   type TenantId,
@@ -27,20 +28,6 @@ import {
   tenants,
 } from '../persistence/drizzle/schema.ts';
 
-function readManifestEvent(
-  eventId: string,
-  eventSlug: string,
-  config: Record<string, unknown>,
-) {
-  const parsed = parseManifestEvent({
-    ...config,
-    id: eventId,
-    slug: eventSlug,
-  });
-  if (!parsed.ok) throw new Error('Stored event configuration is invalid.');
-  return parsed.value;
-}
-
 async function setIdentitySettings(
   transaction: DrizzleTransaction,
   principal: Principal,
@@ -59,6 +46,57 @@ async function setIdentitySettings(
 export function createDrizzleAuthorizationRepository(
   database: DrizzleDatabase,
 ): AuthorizationRepository {
+  const manifestEventCache = new Map<
+    string,
+    { eventSlug: string; serializedConfig: string; event: ManifestEvent }
+  >();
+  const readManifestEvent = (
+    eventId: string,
+    eventSlug: string,
+    config: Record<string, unknown>,
+  ): ManifestEvent => {
+    const serializedConfig = JSON.stringify(config);
+    const cached = manifestEventCache.get(eventId);
+    if (
+      cached?.eventSlug === eventSlug &&
+      cached.serializedConfig === serializedConfig
+    ) {
+      return cached.event;
+    }
+
+    const parsed = parseManifestEvent({
+      ...config,
+      id: eventId,
+      slug: eventSlug,
+    });
+    if (!parsed.ok) throw new Error('Stored event configuration is invalid.');
+    const event = parsed.value;
+    for (const entry of event.equipment) Object.freeze(entry);
+    Object.freeze(event.equipment);
+    for (const entry of event.schedule) Object.freeze(entry);
+    Object.freeze(event.schedule);
+    for (const entry of event.printers) Object.freeze(entry);
+    Object.freeze(event.printers);
+    Object.freeze(event.copy);
+    Object.freeze(event);
+
+    if (Buffer.byteLength(serializedConfig, 'utf8') <= 65_536) {
+      if (!manifestEventCache.has(eventId) && manifestEventCache.size >= 8) {
+        const oldestEventId = manifestEventCache.keys().next().value;
+        if (oldestEventId !== undefined)
+          manifestEventCache.delete(oldestEventId);
+      }
+      manifestEventCache.set(eventId, {
+        eventSlug,
+        serializedConfig,
+        event,
+      });
+    } else {
+      manifestEventCache.delete(eventId);
+    }
+    return event;
+  };
+
   return {
     resolveMemberScope: async (principal, tenantSlug, eventSlug) =>
       database.transaction(async (transaction) => {
