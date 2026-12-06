@@ -245,6 +245,7 @@ async function main() {
             'configuration_authority_revision_check',
             'configuration_authority_singleton_check',
             'event_equipment_sort_order_nonnegative',
+            'event_reservation_revisions_revision_positive',
             'print_jobs_attempt_nonnegative',
             'print_jobs_lease_consistent',
             'print_jobs_output_kind_allowed',
