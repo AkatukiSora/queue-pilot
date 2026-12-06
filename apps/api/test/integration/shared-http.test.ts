@@ -828,6 +828,218 @@ it('routes scoped event settings, public locators, member roles, and agent opera
       );
       expect(disabledPublic.status).toBe(404);
       expect(await disabledPublic.json()).toEqual(missingPublicBody);
+
+      const festivalEvent = manifest.tenants
+        .find(({ id }) => id === primaryTenantId)
+        ?.events.find(({ slug }) => slug === 'festival');
+      const adminPrincipal = sessions.get(adminSession);
+      if (festivalEvent === undefined || adminPrincipal === undefined) {
+        throw new Error('The primary member event is missing.');
+      }
+      const cachedFirst = await authorization.resolveMemberScope(
+        adminPrincipal,
+        'campus',
+        'festival',
+      );
+      const cachedSecond = await authorization.resolveMemberScope(
+        adminPrincipal,
+        'campus',
+        'festival',
+      );
+      expect(cachedSecond?.event).toBe(cachedFirst?.event);
+
+      const {
+        id: festivalId,
+        slug: _festivalSlug,
+        ...festivalConfig
+      } = festivalEvent;
+      const firstSchedule = festivalConfig.schedule[0];
+      if (firstSchedule === undefined) {
+        throw new Error('The primary event schedule is empty.');
+      }
+      const changedConfig = {
+        ...festivalConfig,
+        timeZone: 'Asia/Seoul',
+        equipment: festivalConfig.equipment.map((equipment) => ({
+          ...equipment,
+          label: 'Updated device',
+        })),
+        schedule: festivalConfig.schedule.map((schedule, index) =>
+          index === 0
+            ? {
+                ...schedule,
+                lastStart: schedule.firstStart,
+                intervalMinutes: 40,
+                experienceMinutes: 30,
+                turnoverMinutes: 10,
+              }
+            : schedule,
+        ),
+        copy: { ...festivalConfig.copy, receiptTitle: 'Updated ticket' },
+      };
+      await owner.query('UPDATE events SET config = $1 WHERE id = $2', [
+        JSON.stringify(changedConfig),
+        festivalId,
+      ]);
+      const changed = await authorization.resolveMemberScope(
+        adminPrincipal,
+        'campus',
+        'festival',
+      );
+      const changedEvent = changed?.event;
+      if (changedEvent === undefined) {
+        throw new Error('The changed event scope was not resolved.');
+      }
+      expect(changedEvent).not.toBe(cachedFirst?.event);
+      expect(changedEvent.timeZone).toBe('Asia/Seoul');
+      expect(changedEvent.equipment[0]?.label).toBe('Updated device');
+      expect(changedEvent.schedule[0]?.intervalMinutes).toBe(40);
+      expect(changedEvent.copy.receiptTitle).toBe('Updated ticket');
+      expect(Object.isFrozen(changedEvent)).toBe(true);
+      expect(Object.isFrozen(changedEvent.equipment)).toBe(true);
+      expect(Object.isFrozen(changedEvent.equipment[0])).toBe(true);
+      expect(Object.isFrozen(changedEvent.schedule)).toBe(true);
+      expect(Object.isFrozen(changedEvent.schedule[0])).toBe(true);
+      expect(Object.isFrozen(changedEvent.printers)).toBe(true);
+      expect(Object.isFrozen(changedEvent.printers[0])).toBe(true);
+      expect(Object.isFrozen(changedEvent.copy)).toBe(true);
+
+      await owner.query('UPDATE events SET slug = $1 WHERE id = $2', [
+        'festival-renamed',
+        festivalId,
+      ]);
+      const renamed = await authorization.resolveMemberScope(
+        adminPrincipal,
+        'campus',
+        'festival-renamed',
+      );
+      expect(renamed?.event?.slug).toBe('festival-renamed');
+      expect(renamed?.event).not.toBe(changedEvent);
+
+      await owner.query('UPDATE events SET config = $1 WHERE id = $2', [
+        JSON.stringify({ ...changedConfig, timeZone: 'Not/A_Timezone' }),
+        festivalId,
+      ]);
+      await expect(
+        authorization.resolveMemberScope(
+          adminPrincipal,
+          'campus',
+          'festival-renamed',
+        ),
+      ).rejects.toThrow('Stored event configuration is invalid.');
+      await owner.query('UPDATE events SET config = $1 WHERE id = $2', [
+        JSON.stringify(changedConfig),
+        festivalId,
+      ]);
+
+      const storedConfigResult = await owner.query<{
+        config: Record<string, unknown>;
+      }>('SELECT config FROM events WHERE id = $1', [festivalId]);
+      const storedConfig = storedConfigResult.rows[0]?.config;
+      if (storedConfig === undefined) {
+        throw new Error('The primary event configuration is missing.');
+      }
+      const storedCopy = storedConfig.copy as Record<string, string>;
+      const baseConfig = {
+        ...storedConfig,
+        copy: { ...storedCopy, receiptTitle: '' },
+      };
+      const configWithBytes = (byteLength: number) => {
+        const titleBytes =
+          byteLength - Buffer.byteLength(JSON.stringify(baseConfig));
+        const title = `${'祭'.repeat(Math.floor(titleBytes / 3))}${'a'.repeat(titleBytes % 3)}`;
+        return {
+          ...baseConfig,
+          copy: { ...storedCopy, receiptTitle: title },
+        };
+      };
+      for (const byteLength of [65_536, 65_537]) {
+        const config = configWithBytes(byteLength);
+        await owner.query('UPDATE events SET config = $1 WHERE id = $2', [
+          JSON.stringify(config),
+          festivalId,
+        ]);
+        const persistedConfig = await owner.query<{
+          config: Record<string, unknown>;
+        }>('SELECT config FROM events WHERE id = $1', [festivalId]);
+        const serializedConfig = JSON.stringify(
+          persistedConfig.rows[0]?.config,
+        );
+        expect(Buffer.byteLength(serializedConfig, 'utf8')).toBe(byteLength);
+        const first = await authorization.resolveMemberScope(
+          adminPrincipal,
+          'campus',
+          'festival-renamed',
+        );
+        const second = await authorization.resolveMemberScope(
+          adminPrincipal,
+          'campus',
+          'festival-renamed',
+        );
+        expect(second?.event === first?.event).toBe(byteLength === 65_536);
+      }
+
+      const fifoAuthorization = createDrizzleAuthorizationRepository(
+        runtime.db,
+      );
+      const fifoEvents = Array.from({ length: 9 }, (_, index) => ({
+        id: randomUUID(),
+        slug: `cache-${index}`,
+      }));
+      for (const event of fifoEvents) {
+        await owner.query(
+          'INSERT INTO events (id, tenant_id, slug, config, config_revision) VALUES ($1, $2, $3, $4, $5)',
+          [
+            event.id,
+            primaryTenantId,
+            event.slug,
+            JSON.stringify(changedConfig),
+            '0'.repeat(64),
+          ],
+        );
+      }
+      const firstFifoEvent = fifoEvents[0];
+      const lastFifoEvent = fifoEvents.at(-1);
+      if (firstFifoEvent === undefined || lastFifoEvent === undefined) {
+        throw new Error('The FIFO benchmark events are missing.');
+      }
+      const firstFifoScope = await fifoAuthorization.resolveMemberScope(
+        adminPrincipal,
+        'campus',
+        firstFifoEvent.slug,
+      );
+      for (const event of fifoEvents.slice(1)) {
+        await fifoAuthorization.resolveMemberScope(
+          adminPrincipal,
+          'campus',
+          event.slug,
+        );
+      }
+      const lastFifoScope = await fifoAuthorization.resolveMemberScope(
+        adminPrincipal,
+        'campus',
+        lastFifoEvent.slug,
+      );
+      const evictedFirstFifoScope = await fifoAuthorization.resolveMemberScope(
+        adminPrincipal,
+        'campus',
+        firstFifoEvent.slug,
+      );
+      expect(firstFifoScope?.event).toBeDefined();
+      expect(lastFifoScope?.event).toBeDefined();
+      expect(evictedFirstFifoScope?.event).not.toBe(firstFifoScope?.event);
+
+      await owner.query(
+        'DELETE FROM tenant_memberships WHERE tenant_id = $1 AND user_id = $2',
+        [primaryTenantId, adminPrincipal.userId],
+      );
+      await expect(
+        authorization.resolveMemberScope(
+          adminPrincipal,
+          'campus',
+          'festival-renamed',
+        ),
+      ).resolves.toBeNull();
     } finally {
       await runtime.close();
     }
