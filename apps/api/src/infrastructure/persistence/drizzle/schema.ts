@@ -286,6 +286,30 @@ export const events = pgTable(
   ],
 );
 
+export const eventReservationRevisions = pgTable(
+  'event_reservation_revisions',
+  {
+    tenantId: uuid('tenant_id').notNull(),
+    eventId: uuid('event_id').notNull(),
+    revision: bigint('revision', { mode: 'bigint' }).notNull(),
+  },
+  (table) => [
+    primaryKey({
+      name: 'event_reservation_revisions_pkey',
+      columns: [table.tenantId, table.eventId],
+    }),
+    foreignKey({
+      name: 'event_reservation_revisions_tenant_event_fkey',
+      columns: [table.tenantId, table.eventId],
+      foreignColumns: [events.tenantId, events.id],
+    }),
+    check(
+      'event_reservation_revisions_revision_positive',
+      sql`${table.revision} > 0`,
+    ),
+  ],
+);
+
 export const configurationAudit = pgTable(
   'configuration_audit',
   {
