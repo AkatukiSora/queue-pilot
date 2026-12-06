@@ -20,6 +20,7 @@ import { createDrizzleDatabase } from './infrastructure/persistence/drizzle/clie
 import { assertConfigurationAuthority } from './infrastructure/persistence/drizzle/configuration-authority.ts';
 import { createDrizzleConfigurationManagementStore } from './infrastructure/persistence/drizzle/configuration-management-store.ts';
 import { createDrizzleReservationRevisionReader } from './infrastructure/persistence/drizzle/reservation-revision-reader.ts';
+import { createReservationChangeNotifier } from './infrastructure/reservation-change-notifier.ts';
 import { assertSharedRuntimeRole } from './infrastructure/persistence/drizzle/runtime-role-check.ts';
 import { createDrizzleTenantRegistrationStore } from './infrastructure/persistence/drizzle/tenant-registration-store.ts';
 import { createUnitOfWork } from './infrastructure/persistence/drizzle/tx.ts';
@@ -38,6 +39,7 @@ if (config.sharedAuth !== undefined) {
 }
 await assertConfigurationAuthority(database.db, config.tenantConfigSource);
 const requestContext = createRequestContextStorage();
+const reservationChangeNotifier = createReservationChangeNotifier();
 let authentication: BetterAuthAdapter | undefined;
 if (config.sharedAuth !== undefined) {
   const registrationService = createTenantRegistrationService(
@@ -119,11 +121,14 @@ const agentCredentials =
 const app = createApp({
   config,
   requestContext,
-  unitOfWork: createUnitOfWork(database.db, requestContext),
+  unitOfWork: createUnitOfWork(database.db, requestContext, (scope) =>
+    reservationChangeNotifier.notify(scope),
+  ),
   reservationRevisionReader: createDrizzleReservationRevisionReader(
     database.db,
     requestContext,
   ),
+  reservationChangeNotifier,
   clock: { now: () => new Date() },
   ...(authentication === undefined ? {} : { authentication }),
   ...(authorization === undefined ? {} : { authorization }),
@@ -159,6 +164,7 @@ const server = serve({
 let shutdownPromise: Promise<void> | undefined;
 const shutdown = () => {
   shutdownPromise ??= (async () => {
+    reservationChangeNotifier.close();
     await new Promise<void>((resolve, reject) => {
       server.close((error) => {
         if (error !== undefined) reject(error);

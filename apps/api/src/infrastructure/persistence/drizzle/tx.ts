@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { Repositories, UnitOfWork } from '../../../application/ports.ts';
-import type { RequestContextStorage } from '../../../application/security-ports.ts';
+import type { RequestContextStorage, TenantEventScope } from '../../../application/security-ports.ts';
 import type { Result } from '../../../domain/result.ts';
 import { createPrintJobRepository } from '../../repositories/print-job-repository.ts';
 import { createTicketRepository } from '../../repositories/ticket-repository.ts';
@@ -18,6 +18,7 @@ class RollbackResultError<T, E> extends Error {
 export function createUnitOfWork(
   database: DrizzleDatabase,
   requestContext: RequestContextStorage,
+  onCommit?: (scope: TenantEventScope) => void,
 ): UnitOfWork {
   return {
     async run<T, E>(
@@ -28,7 +29,7 @@ export function createUnitOfWork(
         throw new Error('A tenant/event request context is required.');
       }
       try {
-        return await database.transaction(async (transaction) => {
+        const result = await database.transaction(async (transaction) => {
           await transaction.execute(sql`
             SELECT set_config('app.tenant_id', ${context.tenantId}, true),
                    set_config('app.event_id', ${context.eventId}, true),
@@ -49,6 +50,8 @@ export function createUnitOfWork(
           if (!result.ok) throw new RollbackResultError(result);
           return result;
         });
+        onCommit?.({ tenantId: context.tenantId, eventId: context.eventId });
+        return result;
       } catch (error) {
         if (error instanceof RollbackResultError) {
           return error.result as Result<T, E>;

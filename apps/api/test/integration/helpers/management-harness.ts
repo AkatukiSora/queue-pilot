@@ -77,6 +77,7 @@ export type ManagementHarness = {
   owner: import('pg').Client;
   urlFor: (database: string) => string;
   runtime: DrizzleDatabase;
+  runtimePool: import('pg').Pool;
   authentication: BetterAuthAdapter;
   github: Map<string, string>;
   githubAccessTokens: Array<string | null>;
@@ -307,6 +308,7 @@ export async function withManagementHarness(
         owner,
         urlFor,
         runtime: database.db,
+        runtimePool: database.pool,
         authentication: auth,
         github,
         githubAccessTokens,

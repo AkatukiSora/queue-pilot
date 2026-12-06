@@ -1,4 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { serveStatic } from '@hono/node-server/serve-static';
 import {
   createRoute as createOpenApiRoute,
@@ -15,6 +16,7 @@ import {
 import type {
   Clock,
   PrintJob,
+  ReservationChangeNotifier,
   ReservationRevisionReader,
   ScopedUnitOfWork,
   Slot,
@@ -34,6 +36,10 @@ import {
   DEFAULT_EVENT_ID,
   DEFAULT_TENANT_ID,
 } from '../../application/security-ports.ts';
+import {
+  type ReservationChangeAuthorization,
+  waitForReservationChanges,
+} from '../../application/reservation-changes.ts';
 import {
   cancelTicket,
   claimPrintJob,
@@ -363,6 +369,52 @@ const IdempotencyHeadersSchema = z.object({
 });
 const IdParamsSchema = z.object({ id: z.uuid() });
 const PublicTokenParamsSchema = z.object({ token: z.string() });
+const MAX_RESERVATION_REVISION = '9223372036854775807';
+const ReservationChangesParamsSchema = z.object({
+  tenantSlug: z
+    .string()
+    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+    .max(63)
+    .openapi({ param: { name: 'tenantSlug', in: 'path' } }),
+  eventSlug: z
+    .string()
+    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+    .max(63)
+    .openapi({ param: { name: 'eventSlug', in: 'path' } }),
+});
+const ReservationChangesQuerySchema = z
+  .object({
+    sinceRevision: z
+      .string()
+      .max(19)
+      .regex(/^(0|[1-9][0-9]*)$/)
+      .refine(
+        (value) =>
+          value.length < 19 || value <= MAX_RESERVATION_REVISION,
+      )
+      .openapi({
+        param: { name: 'sinceRevision', in: 'query', required: true },
+      }),
+    waitMs: z
+      .string()
+      .max(5)
+      .regex(/^[0-9]+$/)
+      .optional()
+      .openapi({
+        param: { name: 'waitMs', in: 'query', required: false },
+        description: 'Maximum wait in milliseconds; defaults to 25000.',
+      }),
+  })
+  .refine(
+    ({ waitMs }) => waitMs === undefined || Number(waitMs) <= 25_000,
+  )
+  .transform(({ sinceRevision, waitMs }) => ({
+    sinceRevision,
+    waitMs: waitMs === undefined ? 25_000 : Number(waitMs),
+  }));
+const ReservationChangesResponseSchema = z.object({
+  revision: z.string().regex(/^(0|[1-9][0-9]*)$/),
+});
 
 const failure400 = {
   description: 'Invalid request',
@@ -441,6 +493,7 @@ export type HttpDependencies = HttpDependenciesBase &
         legacyEventSettings: LegacyEventSettings;
         publicBaseURL?: never;
         reservationRevisionReader?: never;
+        reservationChangeNotifier?: never;
       }
     | {
         authMode: 'oidc/shared';
@@ -448,6 +501,7 @@ export type HttpDependencies = HttpDependenciesBase &
         agentToken?: never;
         publicBaseURL: string;
         reservationRevisionReader: ReservationRevisionReader;
+        reservationChangeNotifier: ReservationChangeNotifier;
         legacyEventSettings?: never;
       }
   );
@@ -645,6 +699,10 @@ export function createHttpApp(dependencies: HttpDependencies) {
       }
     },
   });
+  const wakeAuthorizationsInFlight = new Map<
+    string,
+    Promise<ReservationChangeAuthorization>
+  >();
 
   const {
     IssueBodySchema,
@@ -901,6 +959,13 @@ export function createHttpApp(dependencies: HttpDependencies) {
         });
       },
     );
+    app.use(
+      '/api/v3/t/:tenantSlug/e/:eventSlug/reservation-changes',
+      async (context, next) => {
+        context.header('Cache-Control', 'no-store');
+        return next();
+      },
+    );
     app.use('/api/v3/t/:tenantSlug/e/:eventSlug/*', async (context, next) => {
       const principal = await authentication.resolveSession(
         context.req.raw.headers,
@@ -977,6 +1042,194 @@ export function createHttpApp(dependencies: HttpDependencies) {
       }
       return dependencies.requestContext.run(scope, next);
     });
+
+    app.openapi(
+      createRoute({
+        method: 'get',
+        path: '/api/v3/t/{tenantSlug}/e/{eventSlug}/reservation-changes',
+        operationId: 'getReservationChanges',
+        tags: ['admin tickets'],
+        security: [{ SessionCookie: [] }],
+        request: {
+          params: ReservationChangesParamsSchema,
+          query: ReservationChangesQuerySchema,
+        },
+        responses: {
+          200: successJson(
+            ReservationChangesResponseSchema,
+            'Current reservation revision differs from the supplied revision',
+          ),
+          204: { description: 'No reservation changes before the deadline' },
+          400: failure400,
+          401: failure401,
+          403: failure403,
+          404: failure404,
+          429: {
+            description: 'Long-poll capacity is full',
+            headers: {
+              'Retry-After': {
+                description: 'Wait before opening another long poll.',
+                required: true,
+                schema: { type: 'integer', minimum: 3 },
+              },
+            },
+            content: { 'application/json': { schema: ErrorSchema } },
+          },
+          500: failure500,
+          503: failure503,
+        },
+      }),
+      async (context) => {
+        const initialContext = dependencies.requestContext.current();
+        if (
+          initialContext?.kind !== 'member' ||
+          initialContext.userId === undefined ||
+          initialContext.sessionId === undefined ||
+          initialContext.event === undefined
+        ) {
+          return context.json(
+            {
+              error: {
+                code: 'unauthorized',
+                message: 'Authentication is required.',
+              },
+            },
+            401,
+          );
+        }
+        const initialScope = {
+          tenantId: initialContext.tenantId,
+          eventId: initialContext.eventId,
+        };
+        const { tenantSlug, eventSlug } = context.req.valid('param');
+        const { sinceRevision, waitMs } = context.req.valid('query');
+        const reauthorizeNow = async () => {
+          const principal = await authentication.resolveSession(
+            context.req.raw.headers,
+          );
+          if (
+            principal === null ||
+            principal.userId !== initialContext.userId ||
+            principal.sessionId !== initialContext.sessionId
+          ) {
+            return { kind: 'unauthorized' as const };
+          }
+          const scope = await authorization.resolveMemberScope(
+            principal,
+            tenantSlug,
+            eventSlug,
+          );
+          if (
+            scope === null ||
+            scope.event === undefined ||
+            scope.kind !== 'member' ||
+            scope.userId !== initialContext.userId ||
+            scope.tenantId !== initialScope.tenantId ||
+            scope.eventId !== initialScope.eventId
+          ) {
+            return { kind: 'not_found' as const };
+          }
+          if (scope.role !== 'admin' && scope.role !== 'staff') {
+            return { kind: 'forbidden' as const };
+          }
+          const freshContext = { ...scope, sessionId: principal.sessionId };
+          return {
+            kind: 'authorized' as const,
+            readRevision: () =>
+              dependencies.requestContext.run(freshContext, () =>
+                dependencies.reservationRevisionReader.read(initialScope),
+              ),
+          };
+        };
+        const reauthorize = (phase: 'start' | 'wake' | 'final') => {
+          if (phase !== 'wake') return reauthorizeNow();
+          const key = JSON.stringify([
+            initialContext.sessionId,
+            initialScope.tenantId,
+            initialScope.eventId,
+          ]);
+          const existing = wakeAuthorizationsInFlight.get(key);
+          if (existing !== undefined) return existing;
+          const pending = reauthorizeNow().finally(() => {
+            if (wakeAuthorizationsInFlight.get(key) === pending) {
+              wakeAuthorizationsInFlight.delete(key);
+            }
+          });
+          wakeAuthorizationsInFlight.set(key, pending);
+          return pending;
+        };
+        const result = await waitForReservationChanges({
+          scope: initialScope,
+          sessionId: initialContext.sessionId,
+          sinceRevision,
+          waitMs,
+          signal: context.req.raw.signal,
+          notifier: dependencies.reservationChangeNotifier,
+          reauthorize,
+          now: () => performance.now(),
+        });
+        switch (result.kind) {
+          case 'changed':
+            return context.json({ revision: result.revision }, 200);
+          case 'timeout':
+          case 'aborted':
+            return context.body(null, 204);
+          case 'capacity':
+            return context.json(
+              {
+                error: {
+                  code: 'long_poll_capacity',
+                  message: 'Long-poll capacity is full.',
+                },
+              },
+              429,
+              { 'Retry-After': '3' },
+            );
+          case 'shutdown':
+          case 'unavailable':
+            return context.json(
+              {
+                error: {
+                  code: 'service_unavailable',
+                  message: 'The reservation change service is unavailable.',
+                },
+              },
+              503,
+              { 'Retry-After': '1' },
+            );
+          case 'unauthorized':
+            return context.json(
+              {
+                error: {
+                  code: 'unauthorized',
+                  message: 'Authentication is required.',
+                },
+              },
+              401,
+            );
+          case 'forbidden':
+            return context.json(
+              {
+                error: {
+                  code: 'forbidden',
+                  message: 'Reservation access is not permitted.',
+                },
+              },
+              403,
+            );
+          case 'not_found':
+            return context.json(
+              {
+                error: {
+                  code: 'not_found',
+                  message: 'The requested resource was not found.',
+                },
+              },
+              404,
+            );
+        }
+      },
+    );
   }
 
   app.use('/api/*', async (_context, next) => {

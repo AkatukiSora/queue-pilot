@@ -12,6 +12,7 @@ import {
 } from '../../src/domain/tenant-manifest.ts';
 import { equipmentValues, type PublicToken } from '../../src/domain/ticket.ts';
 import { createRequestContextStorage } from '../../src/infrastructure/request-context.ts';
+import { createReservationChangeNotifier } from '../../src/infrastructure/reservation-change-notifier.ts';
 import type { HttpDependencies } from '../../src/presentation/http/routes.ts';
 import { createHttpApp } from '../../src/presentation/http/routes.ts';
 
@@ -155,6 +156,7 @@ function sharedHttpDependencies(
     authMode: 'oidc/shared',
     publicBaseURL,
     reservationRevisionReader: { read: async () => '0' },
+    reservationChangeNotifier: createReservationChangeNotifier(),
     authentication: {
       handle: async () => new Response(null, { status: 404 }),
       resolveSession: async (headers) =>
@@ -210,11 +212,14 @@ describe('generated shared/legacy OpenAPI contract', () => {
     const reservationsSchema =
       document.paths['/api/v3/t/{tenantSlug}/e/{eventSlug}/reservations']?.get
         ?.responses?.['200']?.content?.['application/json']?.schema;
+    const reservationChangesPath =
+      '/api/v3/t/{tenantSlug}/e/{eventSlug}/reservation-changes';
+    const reservationChanges = document.paths[reservationChangesPath]?.get;
 
-    expect(Object.keys(document.paths)).toHaveLength(51);
+    expect(Object.keys(document.paths)).toHaveLength(52);
     expect(
       Object.keys(document.paths).filter((path) => path.startsWith('/api/v3/')),
-    ).toHaveLength(17);
+    ).toHaveLength(18);
     const managementPaths = Object.keys(document.paths).filter((path) =>
       path.startsWith('/api/auth/queue-pilot/t/{tenantSlug}'),
     );
@@ -268,6 +273,24 @@ describe('generated shared/legacy OpenAPI contract', () => {
       minimum: 1,
     });
     expect(snapshotBusyResponse?.headers?.['Retry-After']?.required).toBe(true);
+    expect(reservationChanges?.security).toEqual([{ SessionCookie: [] }]);
+    expect(reservationChanges?.parameters?.find(({ name }) => name === 'sinceRevision'))
+      .toMatchObject({ in: 'query', required: true });
+    expect(reservationChanges?.parameters?.find(({ name }) => name === 'waitMs'))
+      .toMatchObject({ in: 'query', required: false });
+    expect(Object.keys(reservationChanges?.responses ?? {}).sort()).toEqual([
+      '200',
+      '204',
+      '400',
+      '401',
+      '403',
+      '404',
+      '429',
+      '500',
+      '503',
+    ]);
+    expect(reservationChanges?.responses?.['429']?.headers?.['Retry-After'])
+      .toMatchObject({ required: true, schema: { type: 'integer', minimum: 3 } });
     expect(reservationsSchema?.required).toContain('timeZone');
     expect(
       publicTicketSchema?.anyOf?.every(

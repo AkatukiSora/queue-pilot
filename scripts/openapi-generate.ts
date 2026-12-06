@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import openapiTS, { astToString } from 'openapi-typescript';
 import { createApp } from '../apps/api/src/app.ts';
+import { createReservationChangeNotifier } from '../apps/api/src/infrastructure/reservation-change-notifier.ts';
 import type { UnitOfWork } from '../apps/api/src/application/ports.ts';
 import {
   type PublicToken,
@@ -49,6 +50,7 @@ const appDependencies = {
       );
     },
   },
+  reservationChangeNotifier: createReservationChangeNotifier(),
   agentCredentials: {
     list: async () => [],
     create: async (_scope, _printerId, expiresAt) => ({

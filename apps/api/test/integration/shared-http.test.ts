@@ -8,6 +8,7 @@ import { createDrizzleAgentCredentialAdministration } from '../../src/infrastruc
 import { createDrizzleAuthorizationRepository } from '../../src/infrastructure/auth/authorization-repository.ts';
 import { createDrizzleDatabase } from '../../src/infrastructure/persistence/drizzle/client.ts';
 import { createDrizzleReservationRevisionReader } from '../../src/infrastructure/persistence/drizzle/reservation-revision-reader.ts';
+import { createReservationChangeNotifier } from '../../src/infrastructure/reservation-change-notifier.ts';
 import { applyTenantManifest } from '../../src/infrastructure/persistence/drizzle/tenant-config-store.ts';
 import { createUnitOfWork } from '../../src/infrastructure/persistence/drizzle/tx.ts';
 import { createRequestContextStorage } from '../../src/infrastructure/request-context.ts';
@@ -247,6 +248,7 @@ it('routes scoped event settings, public locators, member roles, and agent opera
           runtime.db,
           requestContext,
         ),
+        reservationChangeNotifier: createReservationChangeNotifier(),
         authentication: {
           handle: async () => new Response(null, { status: 404 }),
           resolveSession: async (headers) => {
