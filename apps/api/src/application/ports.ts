@@ -19,6 +19,30 @@ export interface ReservationRevisionReader {
   read(scope: TenantEventScope): Promise<string>;
 }
 
+export type ReservationChangeWake =
+  | { kind: 'tick'; revision: string }
+  | { kind: 'notification' }
+  | { kind: 'timeout' }
+  | { kind: 'aborted' }
+  | { kind: 'shutdown' }
+  | { kind: 'unavailable' };
+
+export interface ReservationChangeSubscription {
+  wait(timeoutMs: number, signal: AbortSignal): Promise<ReservationChangeWake>;
+  release(): void;
+}
+
+export interface ReservationChangeNotifier {
+  subscribe(
+    scope: TenantEventScope,
+    sessionId: string,
+    readTickRevision: () => Promise<string>,
+    observedRevision: string,
+  ): ReservationChangeSubscription | null;
+  notify(scope: TenantEventScope): void;
+  close(): void;
+}
+
 export type TicketBase = {
   id: string;
   counterKey: string;

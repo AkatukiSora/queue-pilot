@@ -8,6 +8,7 @@ import {
   type PublicToken,
   parseSlotSchedule,
 } from '../apps/api/src/domain/ticket.ts';
+import { createReservationChangeNotifier } from '../apps/api/src/infrastructure/reservation-change-notifier.ts';
 
 const unitOfWork: UnitOfWork = {
   async run() {
@@ -49,6 +50,7 @@ const appDependencies = {
       );
     },
   },
+  reservationChangeNotifier: createReservationChangeNotifier(),
   agentCredentials: {
     list: async () => [],
     create: async (_scope, _printerId, expiresAt) => ({

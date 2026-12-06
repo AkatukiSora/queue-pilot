@@ -11,6 +11,7 @@ import { createDrizzleAuthorizationRepository } from '../../src/infrastructure/a
 import { createDrizzleReservationRevisionReader } from '../../src/infrastructure/persistence/drizzle/reservation-revision-reader.ts';
 import { createUnitOfWork } from '../../src/infrastructure/persistence/drizzle/tx.ts';
 import { createRequestContextStorage } from '../../src/infrastructure/request-context.ts';
+import { createReservationChangeNotifier } from '../../src/infrastructure/reservation-change-notifier.ts';
 import { createHttpApp } from '../../src/presentation/http/routes.ts';
 import {
   baseURL,
@@ -131,6 +132,7 @@ it('returns a revision-fenced snapshot with exact revision and clock metadata', 
       authentication,
       authorization,
       reservationRevisionReader,
+      reservationChangeNotifier: createReservationChangeNotifier(),
       agentCredentials: createDrizzleAgentCredentialAdministration(
         harness.runtime,
         requestContext,

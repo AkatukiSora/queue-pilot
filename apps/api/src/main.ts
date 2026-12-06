@@ -24,6 +24,7 @@ import { assertSharedRuntimeRole } from './infrastructure/persistence/drizzle/ru
 import { createDrizzleTenantRegistrationStore } from './infrastructure/persistence/drizzle/tenant-registration-store.ts';
 import { createUnitOfWork } from './infrastructure/persistence/drizzle/tx.ts';
 import { createRequestContextStorage } from './infrastructure/request-context.ts';
+import { createReservationChangeNotifier } from './infrastructure/reservation-change-notifier.ts';
 import { createManagementAuthPlugin } from './presentation/http/management-auth-plugin.ts';
 import {
   createTenantManagementEndpoints,
@@ -38,6 +39,7 @@ if (config.sharedAuth !== undefined) {
 }
 await assertConfigurationAuthority(database.db, config.tenantConfigSource);
 const requestContext = createRequestContextStorage();
+const reservationChangeNotifier = createReservationChangeNotifier();
 let authentication: BetterAuthAdapter | undefined;
 if (config.sharedAuth !== undefined) {
   const registrationService = createTenantRegistrationService(
@@ -119,11 +121,14 @@ const agentCredentials =
 const app = createApp({
   config,
   requestContext,
-  unitOfWork: createUnitOfWork(database.db, requestContext),
+  unitOfWork: createUnitOfWork(database.db, requestContext, (scope) =>
+    reservationChangeNotifier.notify(scope),
+  ),
   reservationRevisionReader: createDrizzleReservationRevisionReader(
     database.db,
     requestContext,
   ),
+  reservationChangeNotifier,
   clock: { now: () => new Date() },
   ...(authentication === undefined ? {} : { authentication }),
   ...(authorization === undefined ? {} : { authorization }),
@@ -159,6 +164,7 @@ const server = serve({
 let shutdownPromise: Promise<void> | undefined;
 const shutdown = () => {
   shutdownPromise ??= (async () => {
+    reservationChangeNotifier.close();
     await new Promise<void>((resolve, reject) => {
       server.close((error) => {
         if (error !== undefined) reject(error);
