@@ -15070,6 +15070,19 @@
                       "type": "string",
                       "minLength": 1
                     },
+                    "revision": {
+                      "type": "string",
+                      "maxLength": 19,
+                      "pattern": "^(0|[1-9][0-9]*)$"
+                    },
+                    "serverTime": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "refreshAt": {
+                      "type": ["string", "null"],
+                      "format": "date-time"
+                    },
                     "slots": {
                       "type": "array",
                       "items": {
@@ -16922,6 +16935,9 @@
                   },
                   "required": [
                     "timeZone",
+                    "revision",
+                    "serverTime",
+                    "refreshAt",
                     "slots",
                     "legacyTickets",
                     "unconfiguredTickets",
@@ -16984,6 +17000,41 @@
           },
           "500": {
             "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": ["code", "message"]
+                    }
+                  },
+                  "required": ["error"]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Reservation snapshot changed during the request",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying the reservation snapshot.",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {

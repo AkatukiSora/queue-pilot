@@ -60,6 +60,7 @@ const mockedModules = [
   './infrastructure/auth/tenant-registration-rate-limiter.ts',
   './infrastructure/persistence/drizzle/client.ts',
   './infrastructure/persistence/drizzle/configuration-authority.ts',
+  './infrastructure/persistence/drizzle/reservation-revision-reader.ts',
   './infrastructure/persistence/drizzle/runtime-role-check.ts',
   './infrastructure/persistence/drizzle/tx.ts',
 ];
@@ -148,6 +149,12 @@ function mockMain(config: Config, prune: () => Promise<void>) {
     './infrastructure/persistence/drizzle/configuration-authority.ts',
     () => ({
       assertConfigurationAuthority,
+    }),
+  );
+  vi.doMock(
+    './infrastructure/persistence/drizzle/reservation-revision-reader.ts',
+    () => ({
+      createDrizzleReservationRevisionReader: () => ({ read: async () => '0' }),
     }),
   );
   vi.doMock(

@@ -38,6 +38,8 @@ type OpenApiOperation = {
     string,
     {
       content?: Record<string, { schema: OpenApiSchema }>;
+      description?: string;
+      headers?: Record<string, { required?: boolean; schema?: OpenApiSchema }>;
     }
   >;
   security?: Array<Record<string, string[]>>;
@@ -152,6 +154,7 @@ function sharedHttpDependencies(
     ...dependencyBase,
     authMode: 'oidc/shared',
     publicBaseURL,
+    reservationRevisionReader: { read: async () => '0' },
     authentication: {
       handle: async () => new Response(null, { status: 404 }),
       resolveSession: async (headers) =>
@@ -239,7 +242,32 @@ describe('generated shared/legacy OpenAPI contract', () => {
     expect(eventItemSchema?.properties?.timeZone?.type).toBe('string');
     expect(eventItemSchema?.required).toContain('timeZone');
     expect(legacyReservationsSchema?.properties?.timeZone).toBeUndefined();
+    expect(legacyReservationsSchema?.properties?.revision).toBeUndefined();
+    expect(legacyReservationsSchema?.properties?.serverTime).toBeUndefined();
+    expect(legacyReservationsSchema?.properties?.refreshAt).toBeUndefined();
+    expect(
+      document.paths['/api/admin/reservations']?.get?.responses?.['503'],
+    ).toBeUndefined();
     expect(reservationsSchema?.properties?.timeZone?.type).toBe('string');
+    expect(reservationsSchema?.properties?.revision?.type).toBe('string');
+    expect(reservationsSchema?.properties?.serverTime?.format).toBe(
+      'date-time',
+    );
+    expect(reservationsSchema?.properties?.refreshAt?.type).toEqual([
+      'string',
+      'null',
+    ]);
+    const snapshotBusyResponse =
+      document.paths['/api/v3/t/{tenantSlug}/e/{eventSlug}/reservations']?.get
+        ?.responses?.['503'];
+    expect(snapshotBusyResponse?.description).toBe(
+      'Reservation snapshot changed during the request',
+    );
+    expect(snapshotBusyResponse?.headers?.['Retry-After']?.schema).toEqual({
+      type: 'integer',
+      minimum: 1,
+    });
+    expect(snapshotBusyResponse?.headers?.['Retry-After']?.required).toBe(true);
     expect(reservationsSchema?.required).toContain('timeZone');
     expect(
       publicTicketSchema?.anyOf?.every(

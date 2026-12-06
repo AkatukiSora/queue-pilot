@@ -742,6 +742,7 @@ export type ReservationSlotView = Slot & {
   ticket: Ticket | null;
 };
 export type ReservationsView = {
+  evaluatedAt: Date;
   slots: ReservationSlotView[];
   legacyTickets: Ticket[];
   unconfiguredTickets: Ticket[];
@@ -817,6 +818,7 @@ export async function getReservations(
       return {
         ok: true,
         value: {
+          evaluatedAt: now,
           slots,
           legacyTickets,
           unconfiguredTickets,

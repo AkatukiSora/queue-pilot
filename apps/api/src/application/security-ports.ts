@@ -28,6 +28,7 @@ export type AuthenticatedRequestContext = TenantEventScope & {
   kind: 'member' | 'agent' | 'legacy' | 'public';
   event?: ManifestEvent;
   userId?: string;
+  sessionId?: string;
   role?: TenantRole;
   agentId?: string;
   printerId?: PrinterId;

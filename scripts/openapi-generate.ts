@@ -42,6 +42,13 @@ const appDependencies = {
     listMemberTenants: async () => [],
     listTenantEvents: async () => [],
   },
+  reservationRevisionReader: {
+    read: async () => {
+      throw new Error(
+        'OpenAPI generation must not read reservation revisions.',
+      );
+    },
+  },
   agentCredentials: {
     list: async () => [],
     create: async (_scope, _printerId, expiresAt) => ({

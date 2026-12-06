@@ -7154,6 +7154,11 @@ export interface operations {
         content: {
           'application/json': {
             timeZone: string;
+            revision: string;
+            /** Format: date-time */
+            serverTime: string;
+            /** Format: date-time */
+            refreshAt: string | null;
             slots: {
               /** Format: date-time */
               startsAt: string;
@@ -7782,6 +7787,22 @@ export interface operations {
       /** @description Unexpected server error */
       500: {
         headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            error: {
+              code: string;
+              message: string;
+            };
+          };
+        };
+      };
+      /** @description Reservation snapshot changed during the request */
+      503: {
+        headers: {
+          /** @description Seconds to wait before retrying the reservation snapshot. */
+          'Retry-After': number;
           [name: string]: unknown;
         };
         content: {
