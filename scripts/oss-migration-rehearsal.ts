@@ -56,6 +56,7 @@ const migrationNames = [
   '20261113045826_configuration_audit.sql',
   '20261116025340_tenant_self_service_registration.sql',
   '20261118073335_configuration_management.sql',
+  '20261206145053_event_reservation_revisions.sql',
 ];
 const availableMigrationNames = (
   await readdir(new URL('../db/migrations/', import.meta.url))
