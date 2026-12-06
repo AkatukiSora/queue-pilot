@@ -88,7 +88,7 @@ export function createReservationChangeNotifier(): ReservationChangeNotifier & {
   };
 
   return {
-    subscribe(scope, sessionId, readTickRevision) {
+    subscribe(scope, sessionId, readTickRevision, observedRevision) {
       if (closed || activeWaiters >= MAX_WAITERS) return null;
       const key = keyFor(scope);
       let entry = events.get(key);
@@ -103,6 +103,7 @@ export function createReservationChangeNotifier(): ReservationChangeNotifier & {
           waiters: new Set(),
           timer: setInterval(() => {}, TICK_MS),
           tickInFlight: false,
+          lastRevision: observedRevision,
           dirty: false,
         };
         clearInterval(entry.timer);

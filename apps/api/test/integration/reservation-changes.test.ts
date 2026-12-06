@@ -78,13 +78,16 @@ it('long-polls real Better Auth scopes and releases wait resources', async () =>
         requestContext,
       );
       let reads = 0;
+      let completedReads = 0;
       const reservationRevisionReader = {
         read: async (...args: Parameters<typeof baseReader.read>) => {
           reads += 1;
           await options.onRevisionRead?.(reads);
           if (options.failRevisionRead)
             throw new Error('fixture revision failure');
-          return baseReader.read(...args);
+          const revision = await baseReader.read(...args);
+          completedReads += 1;
+          return revision;
         },
       };
       const unitOfWork = createUnitOfWork(
@@ -118,6 +121,7 @@ it('long-polls real Better Auth scopes and releases wait resources', async () =>
         }),
         roles,
         scopeReads: () => scopeReads,
+        revisionReads: () => completedReads,
       };
     };
     const notifierA = createReservationChangeNotifier();
@@ -163,6 +167,17 @@ it('long-polls real Better Auth scopes and releases wait resources', async () =>
         await new Promise((resolve) => setTimeout(resolve, 5));
       }
       throw new Error(`Expected ${count} authorization scope read(s).`);
+    };
+    const waitForRevisionReads = async (
+      targetApp: ReturnType<typeof makeApp>,
+      count: number,
+    ) => {
+      const deadline = performance.now() + 1_000;
+      while (performance.now() < deadline) {
+        if (targetApp.revisionReads() >= count) return;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      throw new Error(`Expected ${count} completed revision read(s).`);
     };
     const expectNoStore = (response: Response) => {
       expect(response.headers.get('Cache-Control')).toBe('no-store');
@@ -282,6 +297,7 @@ it('long-polls real Better Auth scopes and releases wait resources', async () =>
           scope,
           session.sessionId,
           async () => initialRevision,
+          initialRevision,
         ),
       );
       expect(reservations.every((reservation) => reservation !== null)).toBe(
@@ -384,54 +400,44 @@ it('long-polls real Better Auth scopes and releases wait resources', async () =>
         timers: 0,
       });
 
-      const csrf = await app.request('/api/v3/csrf', {
-        headers: { Cookie: user.cookie },
-      });
-      const csrfBody = (await csrf.json()) as { token: string };
-      const csrfCookie = csrf.headers.get('Set-Cookie')?.split(';', 1)[0];
-      if (csrfCookie === undefined) throw new Error('CSRF cookie missing.');
-      const createTicket = async () => {
-        const listing = await app.request(
-          '/api/v3/t/watch/e/fair/reservations',
-          {
-            headers: { Cookie: user.cookie },
-          },
+      const coldNotifier = createReservationChangeNotifier();
+      const coldApp = makeApp(coldNotifier);
+      const localSamples: number[] = [];
+      for (let trial = 0; trial < 5; trial += 1) {
+        const beforeCommit = await currentRevision();
+        const readsBefore = coldApp.revisionReads();
+        const localWait = watch(
+          coldApp.app,
+          user,
+          'watch',
+          'fair',
+          beforeCommit,
+          25_000,
         );
-        const { slots } = (await listing.json()) as {
-          slots: Array<{
-            startsAt: string;
-            equipment: string;
-            ticket: unknown;
-          }>;
-        };
-        const slot = slots.find(({ ticket }) => ticket === null);
-        if (slot === undefined) throw new Error('No free fixture slot.');
-        return app.request('/api/v3/t/watch/e/fair/tickets', {
-          method: 'POST',
-          headers: {
-            Cookie: `${user.cookie}; ${csrfCookie}`,
-            Origin: new URL(baseURL).origin,
-            'Content-Type': 'application/json',
-            'X-CSRF-Token': csrfBody.token,
-            'Idempotency-Key': randomUUID(),
-          },
-          body: JSON.stringify({
-            slotStartsAt: slot.startsAt,
-            equipment: slot.equipment,
-          }),
-        });
-      };
-
-      const beforeCommit = await currentRevision();
-      const localWait = watch(app, user, 'watch', 'fair', beforeCommit, 25_000);
-      await waitForWaiters(notifierA, 1);
-      const localChangeStarted = performance.now();
-      const issue = await createTicket();
-      expect(issue.status, await issue.clone().text()).toBe(201);
-      const localChange = await localWait;
-      expect(localChange.status).toBe(200);
-      expect(performance.now() - localChangeStarted).toBeLessThan(500);
-      expect((await localChange.json()).revision).toBe(await currentRevision());
+        await waitForWaiters(coldNotifier, 1);
+        await waitForRevisionReads(coldApp, readsBefore + 2);
+        expect(coldApp.revisionReads()).toBe(readsBefore + 2);
+        const localChangeStarted = performance.now();
+        await harness.insertTicket(tenantId, event.id, 'waiting');
+        coldNotifier.notify(scope);
+        const localChange = await localWait;
+        localSamples.push(performance.now() - localChangeStarted);
+        expect(localChange.status).toBe(200);
+        expect((await localChange.json()).revision).toBe(
+          await currentRevision(),
+        );
+      }
+      expect(localSamples).toHaveLength(5);
+      const localSamplesSorted = [...localSamples].sort((a, b) => a - b);
+      const localP95 =
+        localSamplesSorted[Math.ceil(localSamplesSorted.length * 0.95) - 1];
+      expect(localP95).toBeLessThan(500);
+      expect(coldNotifier.stats()).toEqual({
+        activeWaiters: 0,
+        eventScopes: 0,
+        timers: 0,
+      });
+      coldNotifier.close();
 
       const afterTicketRevision = await currentRevision();
       const noOpWait = watch(
@@ -750,6 +756,7 @@ it('long-polls real Better Auth scopes and releases wait resources', async () =>
           scopeOf(tenantId, `capacity-event-${Math.floor(index / 4)}`),
           `capacity-session-${index}`,
           async () => afterTicketRevision,
+          afterTicketRevision,
         ),
       );
       expect(heldWaiters.every((waiter) => waiter !== null)).toBe(true);

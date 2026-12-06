@@ -37,6 +37,7 @@ export interface ReservationChangeNotifier {
     scope: TenantEventScope,
     sessionId: string,
     readTickRevision: () => Promise<string>,
+    observedRevision: string,
   ): ReservationChangeSubscription | null;
   notify(scope: TenantEventScope): void;
   close(): void;

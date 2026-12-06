@@ -11,7 +11,7 @@ function subscribe(
   eventId: string,
   sessionId: string = crypto.randomUUID(),
 ) {
-  return notifier.subscribe(scope(eventId), sessionId, async () => '7');
+  return notifier.subscribe(scope(eventId), sessionId, async () => '7', '7');
 }
 
 afterEach(() => {
@@ -26,11 +26,17 @@ it('coalesces each event tick and removes its timer and entry after release', as
     reads += 1;
     return '7';
   };
-  const first = notifier.subscribe(scope('event-a'), 'session-a', readRevision);
+  const first = notifier.subscribe(
+    scope('event-a'),
+    'session-a',
+    readRevision,
+    '7',
+  );
   const second = notifier.subscribe(
     scope('event-a'),
     'session-b',
     readRevision,
+    '7',
   );
   if (first === null || second === null)
     throw new Error('Capacity unavailable.');
@@ -59,6 +65,45 @@ it('coalesces each event tick and removes its timer and entry after release', as
   notifier.close();
 });
 
+it('wakes immediately on the first changed notification after the initial read', async () => {
+  vi.useFakeTimers();
+  const notifier = createReservationChangeNotifier();
+  let revision = '7';
+  const readRevision = async () => revision;
+  const observedRevision = await readRevision();
+  expect(observedRevision).toBe('7');
+  const subscription = notifier.subscribe(
+    scope('event-cold-hint'),
+    'session-cold-hint',
+    readRevision,
+    observedRevision,
+  );
+  if (subscription === null) throw new Error('Capacity unavailable.');
+
+  const pending = subscription.wait(500, new AbortController().signal);
+  let firstWake: { kind: string; revision?: string } | undefined;
+  void pending.then((wake) => {
+    firstWake = wake;
+  });
+  notifier.notify(scope('event-cold-hint'));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(firstWake).toBeUndefined();
+
+  revision = '8';
+  notifier.notify(scope('event-cold-hint'));
+  await vi.advanceTimersByTimeAsync(0);
+  await expect(pending).resolves.toEqual({ kind: 'tick', revision: '8' });
+
+  subscription.release();
+  notifier.close();
+  expect(notifier.stats()).toEqual({
+    activeWaiters: 0,
+    eventScopes: 0,
+    timers: 0,
+  });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('suppresses unchanged notifications while every tick wakes subscribers', async () => {
   vi.useFakeTimers();
   const notifier = createReservationChangeNotifier();
@@ -67,6 +112,7 @@ it('suppresses unchanged notifications while every tick wakes subscribers', asyn
     scope('event-gate'),
     'session-gate',
     async () => revision,
+    '7',
   );
   if (subscription === null) throw new Error('Capacity unavailable.');
 
@@ -143,6 +189,7 @@ it('wakes subscribers on changed commit hints, abort, and shutdown without retai
     scope('event-one'),
     'session-one',
     async () => revision,
+    '7',
   );
   if (one === null) throw new Error('Capacity unavailable.');
   const initial = one.wait(5_000, new AbortController().signal);
@@ -171,4 +218,43 @@ it('wakes subscribers on changed commit hints, abort, and shutdown without retai
     eventScopes: 0,
     timers: 0,
   });
+});
+
+it('preserves the first subscriber baseline when a later subscriber joins', async () => {
+  vi.useFakeTimers();
+  const notifier = createReservationChangeNotifier();
+  let revision = '7';
+  const readRevision = async () => revision;
+  const first = notifier.subscribe(
+    scope('event-late-subscriber'),
+    'session-first',
+    readRevision,
+    '7',
+  );
+  if (first === null) throw new Error('Capacity unavailable.');
+
+  revision = '8';
+  const later = notifier.subscribe(
+    scope('event-late-subscriber'),
+    'session-later',
+    readRevision,
+    '8',
+  );
+  if (later === null) throw new Error('Capacity unavailable.');
+  const firstWake = first.wait(500, new AbortController().signal);
+  const laterWake = later.wait(500, new AbortController().signal);
+  notifier.notify(scope('event-late-subscriber'));
+  await vi.advanceTimersByTimeAsync(0);
+
+  await expect(firstWake).resolves.toEqual({ kind: 'tick', revision: '8' });
+  await expect(laterWake).resolves.toEqual({ kind: 'tick', revision: '8' });
+  first.release();
+  later.release();
+  notifier.close();
+  expect(notifier.stats()).toEqual({
+    activeWaiters: 0,
+    eventScopes: 0,
+    timers: 0,
+  });
+  expect(vi.getTimerCount()).toBe(0);
 });

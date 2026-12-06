@@ -36,13 +36,15 @@ export async function waitForReservationChanges(input: {
   };
   const initial = await input.reauthorize('start');
   if (initial.kind !== 'authorized') return initial;
-  if ((await initial.readRevision()) !== input.sinceRevision) return finish();
+  const observedRevision = await initial.readRevision();
+  if (observedRevision !== input.sinceRevision) return finish();
   if (input.waitMs === 0) return finish();
 
   const subscription = input.notifier.subscribe(
     input.scope,
     input.sessionId,
     initial.readRevision,
+    observedRevision,
   );
   if (subscription === null) return { kind: 'capacity' };
   try {
