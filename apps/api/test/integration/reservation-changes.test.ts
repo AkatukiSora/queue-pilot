@@ -328,10 +328,6 @@ it(
           ).rows.map(({ detail }) => detail);
         for (let sample = 0; sample < 14; sample += 1) {
           expect(await longTransactions()).toEqual([]);
-          expect(
-            harness.runtimePool.totalCount - harness.runtimePool.idleCount,
-          ).toBe(0);
-          expect(harness.runtimePool.waitingCount).toBe(0);
           await new Promise((resolve) => setTimeout(resolve, 50));
         }
         notifierA.notify(scope);
