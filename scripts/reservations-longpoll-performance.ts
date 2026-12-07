@@ -18,6 +18,7 @@ import { createRequestContextStorage } from '../apps/api/src/infrastructure/requ
 import { createReservationChangeNotifier } from '../apps/api/src/infrastructure/reservation-change-notifier.ts';
 import { createHttpApp } from '../apps/api/src/presentation/http/routes.ts';
 import { withFreshMigratedPostgres } from '../apps/api/test/integration/helpers/fresh-postgres.ts';
+import { passesWarmP95 } from './reservations-longpoll-performance-criteria.ts';
 
 const tenantId = '40000000-0000-4000-8000-000000000001';
 const eventId = '40000000-0000-4000-8000-000000000002';
@@ -28,7 +29,6 @@ const slotCount = 200;
 const ticketCount = 35;
 const sampleCount = 50;
 const roundCount = 4;
-const repeatWindowMs = 300_000;
 const waitCounts = [16, 8] as const;
 const waitMs = 25_000;
 const args = process.argv.slice(2);
@@ -44,7 +44,8 @@ assert.ok(
   Number.isSafeInteger(repeatCount) && repeatCount >= 1 && repeatCount <= 10,
   '--repeat must be an integer from 1 to 10',
 );
-const conditionWindowMs = repeatWindowMs / waitCounts.length;
+const stageWindowMs = 150_000;
+const conditionWindowMs = stageWindowMs;
 const outputPath = process.env.OUTPUT ? resolve(process.env.OUTPUT) : undefined;
 
 if (outputPath !== undefined) {
@@ -100,11 +101,13 @@ function syntheticEvent() {
   return parsed.value;
 }
 
+const runStartedAt = performance.now();
 const head = execFileSync('git', ['rev-parse', 'HEAD']).toString().trim();
 const dirty =
   execFileSync('git', ['status', '--porcelain']).toString().trim() !== '';
 await emit({
   kind: 'benchmark',
+  protocol_version: 2,
   head,
   worktree_dirty: dirty,
   node: process.version,
@@ -113,9 +116,14 @@ await emit({
   wait_counts: waitCounts,
   rounds: roundCount,
   samples_per_round: sampleCount,
-  waiter_window_seconds_per_repeat: repeatWindowMs / 1_000,
+  warmup_samples_per_stage: sampleCount,
+  stage_window_seconds: stageWindowMs / 1_000,
+  repeat_measurement_window_seconds:
+    (stageWindowMs * (waitCounts.length + 1)) / 1_000,
+  aggregation: 'pooled-nearest-rank-p95-per-repeat-and-condition',
   repeats: repeatCount,
   started_at: new Date().toISOString(),
+  started_monotonic_ms: runStartedAt,
 });
 
 await withFreshMigratedPostgres(async ({ owner, urlFor }) => {
@@ -254,11 +262,18 @@ await withFreshMigratedPostgres(async ({ owner, urlFor }) => {
       const text = await response.text();
       assert.equal(response.status, 201, text.slice(0, 200));
     };
-    const apiSample = async (): Promise<number> => {
+    type ApiSample = {
+      elapsedMs: number;
+      sampledAtUtc: string;
+      sampledMonotonicMs: number;
+    };
+    const apiSample = async (): Promise<ApiSample> => {
       const startedAt = performance.now();
       const response = await fetch(`${base}/reservations`);
       const text = await response.text();
       const elapsedMs = performance.now() - startedAt;
+      const sampledAtUtc = new Date().toISOString();
+      const sampledMonotonicMs = performance.now();
       assert.equal(response.status, 200, text.slice(0, 200));
       const body = JSON.parse(text) as {
         slots: Array<{ ticket: unknown | null }>;
@@ -268,10 +283,14 @@ await withFreshMigratedPostgres(async ({ owner, urlFor }) => {
         body.slots.filter(({ ticket }) => ticket !== null).length,
         ticketCount,
       );
-      return elapsedMs;
+      return {
+        elapsedMs,
+        sampledAtUtc,
+        sampledMonotonicMs,
+      };
     };
-    const apiSamples = async (count: number): Promise<number[]> => {
-      const samples: number[] = [];
+    const apiSamples = async (count: number): Promise<ApiSample[]> => {
+      const samples: ApiSample[] = [];
       for (let index = 0; index < count; index += 1) {
         samples.push(await apiSample());
       }
@@ -325,7 +344,6 @@ await withFreshMigratedPostgres(async ({ owner, urlFor }) => {
       count: (typeof waitCounts)[number],
       baselineP95: number,
     ) => {
-      await apiSamples(10);
       const revision = (await snapshot()).revision;
       const controllers = Array.from(
         { length: count },
@@ -358,30 +376,53 @@ await withFreshMigratedPostgres(async ({ owner, urlFor }) => {
         await sleep(10);
       }
 
+      await apiSamples(sampleCount);
       const startedAt = performance.now();
+      const startedAtUtc = new Date().toISOString();
       const endAt = startedAt + conditionWindowMs;
       const loadedSamples: number[] = [];
       const roundP95: number[] = [];
+      let windowEndedAt: number | undefined;
+      let windowEndedAtUtc: string | undefined;
       try {
         for (let round = 0; round < roundCount; round += 1) {
           await waitUntil(startedAt + (conditionWindowMs * round) / roundCount);
           assertWaitersHealthy();
+          const roundStartedAt = performance.now();
+          const roundStartedAtUtc = new Date().toISOString();
           const samples = await apiSamples(sampleCount);
-          loadedSamples.push(...samples);
-          const roundResult = p95(samples);
+          const values = samples.map(({ elapsedMs }) => elapsedMs);
+          loadedSamples.push(...values);
+          const roundResult = p95(values);
           roundP95.push(roundResult);
+          const roundEndedAt = performance.now();
+          const roundEndedAtUtc = new Date().toISOString();
           await emit({
             kind: 'loaded_round',
             repeat,
             waiters: count,
             round: round + 1,
+            round_offset_ms: (conditionWindowMs * round) / roundCount,
             samples: samples.length,
+            round_started_at_utc: roundStartedAtUtc,
+            round_started_monotonic_ms: roundStartedAt,
+            round_ended_at_utc: roundEndedAtUtc,
+            round_ended_monotonic_ms: roundEndedAt,
+            sample_details: samples.map(
+              ({ elapsedMs, sampledAtUtc, sampledMonotonicMs }) => ({
+                elapsed_ms: elapsedMs,
+                sampled_at_utc: sampledAtUtc,
+                sampled_monotonic_ms: sampledMonotonicMs,
+              }),
+            ),
             baseline_p95_ms: baselineP95,
             loaded_p95_ms: roundResult,
           });
         }
         await waitUntil(endAt);
         assertWaitersHealthy();
+        windowEndedAt = performance.now();
+        windowEndedAtUtc = new Date().toISOString();
       } finally {
         for (const controller of controllers) controller.abort();
         await Promise.all(waiterTasks);
@@ -401,55 +442,107 @@ await withFreshMigratedPostgres(async ({ owner, urlFor }) => {
       }
 
       const loadedP95 = p95(loadedSamples);
-      const increaseRatio = (loadedP95 - baselineP95) / baselineP95;
-      const elapsedMs = performance.now() - startedAt;
+      assert.ok(windowEndedAt !== undefined);
+      assert.ok(windowEndedAtUtc !== undefined);
+      const deltaMs = loadedP95 - baselineP95;
+      const increaseRatio = deltaMs / baselineP95;
+      const relativeAllowancePassed = increaseRatio <= 0.25;
+      const absoluteAllowancePassed = deltaMs <= 15;
+      const loadedP95UnderLimit = loadedP95 < 500;
+      const passed = passesWarmP95(baselineP95, loadedP95);
+      const elapsedMs = windowEndedAt - startedAt;
       await emit({
         kind: 'waiter_condition',
         repeat,
         waiters: count,
         wait_window_seconds: Math.round(elapsedMs / 1_000),
+        warmup_samples: sampleCount,
+        window_started_at_utc: startedAtUtc,
+        window_started_monotonic_ms: startedAt,
+        window_ended_at_utc: windowEndedAtUtc,
+        window_ended_monotonic_ms: windowEndedAt,
         samples: loadedSamples.length,
         rounds: roundP95.length,
         round_p95_ms: roundP95,
+        aggregation: 'pooled-nearest-rank-p95',
         baseline_p95_ms: baselineP95,
         loaded_p95_ms: loadedP95,
+        delta_ms: deltaMs,
         increase_ratio: increaseRatio,
         max_ms: Math.max(...loadedSamples),
-        increase_limit: 0.25,
+        relative_allowance_passed: relativeAllowancePassed,
+        absolute_allowance_passed: absoluteAllowancePassed,
+        absolute_increase_limit_ms: 15,
+        loaded_p95_under_500ms: loadedP95UnderLimit,
+        passed,
       });
       assert.equal(roundP95.length, roundCount);
       assert.equal(loadedSamples.length, roundCount * sampleCount);
       assert.ok(
-        increaseRatio <= 0.25,
-        `waiters=${count} warm API p95 increased ${(increaseRatio * 100).toFixed(1)}%`,
+        passed,
+        `waiters=${count} warm API p95=${loadedP95}ms, baseline=${baselineP95}ms, delta=${deltaMs}ms, increase=${(increaseRatio * 100).toFixed(1)}%`,
       );
     };
 
     for (let repeat = 1; repeat <= repeatCount; repeat += 1) {
-      await apiSamples(10);
-      const baselineSamples: number[] = [];
+      await apiSamples(sampleCount);
+      const baselineStartedAt = performance.now();
+      const baselineStartedAtUtc = new Date().toISOString();
+      const baselineEndsAt = baselineStartedAt + stageWindowMs;
+      const baselineSamples: ApiSample[] = [];
       const baselineRoundP95: number[] = [];
       for (let round = 0; round < roundCount; round += 1) {
+        await waitUntil(
+          baselineStartedAt + (stageWindowMs * round) / roundCount,
+        );
+        const roundStartedAt = performance.now();
+        const roundStartedAtUtc = new Date().toISOString();
         const samples = await apiSamples(sampleCount);
         baselineSamples.push(...samples);
-        const baselineRound = p95(samples);
+        const baselineRound = p95(samples.map(({ elapsedMs }) => elapsedMs));
         baselineRoundP95.push(baselineRound);
+        const roundEndedAt = performance.now();
+        const roundEndedAtUtc = new Date().toISOString();
         await emit({
           kind: 'baseline_round',
           repeat,
           round: round + 1,
+          round_offset_ms: (stageWindowMs * round) / roundCount,
           samples: samples.length,
+          round_started_at_utc: roundStartedAtUtc,
+          round_started_monotonic_ms: roundStartedAt,
+          round_ended_at_utc: roundEndedAtUtc,
+          round_ended_monotonic_ms: roundEndedAt,
+          sample_details: samples.map(
+            ({ elapsedMs, sampledAtUtc, sampledMonotonicMs }) => ({
+              elapsed_ms: elapsedMs,
+              sampled_at_utc: sampledAtUtc,
+              sampled_monotonic_ms: sampledMonotonicMs,
+            }),
+          ),
           p95_ms: baselineRound,
         });
       }
-      const baselineP95 = p95(baselineSamples);
+      await waitUntil(baselineEndsAt);
+      const baselineEndedAt = performance.now();
+      const baselineEndedAtUtc = new Date().toISOString();
+      const baselineP95 = p95(
+        baselineSamples.map(({ elapsedMs }) => elapsedMs),
+      );
       await emit({
         kind: 'baseline',
         repeat,
+        warmup_samples: sampleCount,
         samples: baselineSamples.length,
         rounds: baselineRoundP95.length,
+        window_started_at_utc: baselineStartedAtUtc,
+        window_started_monotonic_ms: baselineStartedAt,
+        window_ended_at_utc: baselineEndedAtUtc,
+        window_ended_monotonic_ms: baselineEndedAt,
+        aggregation: 'pooled-nearest-rank-p95',
         p95_ms: baselineP95,
         limit_ms: 500,
+        passed: baselineP95 < 500,
       });
       assert.ok(baselineP95 < 500, `warm API baseline p95=${baselineP95}ms`);
 
