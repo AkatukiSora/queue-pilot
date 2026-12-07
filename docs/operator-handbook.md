@@ -86,6 +86,10 @@ Event times are entered in the event's own IANA time zone and stored as UTC inst
 
 The receipt-copy tab shows a non-printing sample beside the title and arrival-guidance fields. The preview follows the print agent's receipt order and uses fictional ticket details; changing the copy affects tickets issued afterwards. Paper width and printer model can change line wrapping on a physical receipt.
 
+### Reservation status updates
+
+Clients can wait for reservation changes with `GET /api/v3/t/{tenantSlug}/e/{eventSlug}/reservation-changes`, passing the latest `sinceRevision`. The API checks the reservation revision every 1,000 ms and revalidates the session and membership on each wake. An outstanding request detects session or membership revocation within 1.5 seconds at most. A request can wait for up to 25 seconds; it returns `204` if no reservation changes, and clients should issue another request with the latest revision. Each API pod accepts up to 16 concurrent wait requests; additional requests receive `429` with `Retry-After: 3`.
+
 ## Tenant and event configuration
 
 The default `TENANT_CONFIG_SOURCE=manifest` preserves the existing workflow. Keep the manifest in a private configuration repository; never publish member subjects. Validate it without database writes, then review and apply it with an owner/migration connection after stopping all API and agent writers:
